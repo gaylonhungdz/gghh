@@ -1,0 +1,80 @@
+name: Build Turnip A6xx
+
+on:
+  workflow_dispatch:
+
+jobs:
+  turnip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MESA_TAG: mesa-26.3.2
+      API: "34"
+
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools bison flex pkg-config zip
+          pipx install meson
+          pipx inject meson mako pyyaml packaging
+
+      - name: Get Mesa source
+        run: git clone --depth 1 --branch "$MESA_TAG" https://gitlab.freedesktop.org/mesa/mesa.git
+
+      - name: Build
+        run: |
+          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat > cross.txt <<CROSS
+          [binaries]
+          ar = '$BIN/llvm-ar'
+          c = '$BIN/aarch64-linux-android$API-clang'
+          cpp = ['$BIN/aarch64-linux-android$API-clang++', '-static-libstdc++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$BIN/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=/nonexistent', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          CROSS
+          export PATH="$BIN:$PATH"
+          meson setup mesa/build mesa --cross-file cross.txt \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=$API \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Degl=disabled \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl
+          meson compile -C mesa/build
+
+      - name: Package
+        run: |
+          mkdir out
+          cp mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so out/
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" out/libvulkan_freedreno.so
+          cat > out/meta.json <<META
+          {
+            "schemaVersion": 1,
+            "name": "Turnip $MESA_TAG A6xx",
+            "description": "Stable Mesa tag build for Adreno 6xx",
+            "author": "self-build",
+            "packageVersion": "1",
+            "vendor": "Mesa",
+            "driverVersion": "$MESA_TAG",
+            "minApi": $API,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          META
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-A6xx-${{ env.MESA_TAG }}
+          path: out/*
